@@ -17,9 +17,13 @@ struct Selection {
     let requestedFraction: CGFloat?
     var fraction: CGFloat { requestedFraction ?? 0.5 }
     let axis: SplitAxis
+    let fullScreen: Bool
 
     init(_ arguments: [String]) throws {
         var args = arguments
+        args.removeAll { $0 == "-f" || $0 == "--fullscreen" }
+        guard arguments.count - args.count <= 1 else { throw Problem("Specify -f or --fullscreen only once.") }
+        fullScreen = arguments.count != args.count
         if let index = args.firstIndex(of: "--horizontal") {
             args.remove(at: index)
             guard !args.contains("--horizontal") else { throw Problem("Specify --horizontal only once.") }

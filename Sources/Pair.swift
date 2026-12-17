@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 enum LayoutCommand: Codable {
     case toggle
@@ -18,7 +19,13 @@ final class Pair {
     private var drag: (index: Int, layout: Layout, frame: CGRect)?
     private var active: pid_t?
     private var raiseWarning = ""
-    private var unavailableSince: Date?
+    private let desktop = DesktopActivity()
+    private let splitView = NativeSplit()
+    var awaitingSplitResult: Bool { splitView.awaitingResult }
+    var pollInterval: TimeInterval { splitView.opening ? 0.07 : 0.25 }
+    private var unavailableSince: TimeInterval?
+    private var resuming = false
+    private var needsDesktopLayout = false
 
     init(_ windows: [Window], fraction: CGFloat, axis: SplitAxis) throws {
         self.windows = windows
@@ -39,19 +46,34 @@ final class Pair {
         let direction = axis == .stacked ? " (top/bottom)" : ""
         let shared = axis.orient(last[0]).intersection(axis.orient(last[1])).width
         let overlap = shared > 0 ? "  Smart Overlap \(Int(shared)) pt" : ""
-        return "\(windows[0].name) + \(windows[1].name)  \(percent):\(100 - percent)\(direction)\(overlap)\(raiseWarning)"
+        let pause = desktop.paused ? "  Paused (desktop inactive)" : ""
+        let names = "\(windows[0].name) + \(windows[1].name)"
+        if splitView.managing { return "\(names)  \(splitView.status)\(pause)" }
+        return "\(names)  \(percent):\(100 - percent)\(direction)\(overlap)\(raiseWarning)\(splitView.status)\(pause)"
     }
 
-    func start() throws {
+    func start(fullScreen: Bool) throws {
         for window in windows {
             if window.wasHidden { window.app.unhide() }
             try window.setMinimized(false)
+        }
+        if fullScreen {
+            if try screenFor(windows[1].original) != display {
+                try windows[1].place(axis.orient(layout.frames[1]), moveFirst: true)
+            }
+            needsDesktopLayout = true
+            splitView.start(windows)
+            return
         }
         try arrange(layout, on: display)
         bringForward(layout.overlap > 0 ? layout.priority ?? 0 : 0)
     }
 
     func apply(_ command: LayoutCommand) throws {
+        guard !desktop.paused else { throw Problem("The desktop is inactive. Try again after unlocking.") }
+        guard !splitView.managing, !windows.contains(where: \.fullScreen) else {
+            throw Problem("Exit full screen before changing the desktop layout.")
+        }
         let target: SplitAxis
         var fraction = preferredFraction
         var priority = layout.priority
@@ -226,10 +248,65 @@ final class Pair {
     }
 
     func tick(dragging: Bool) throws -> Bool {
-        if windows.contains(where: { $0.app.isTerminated }) { return false }
+        if desktop.paused {
+            drag = nil
+            unavailableSince = nil
+            resuming = true
+            return true
+        }
+        if windows.contains(where: { $0.app.isTerminated }) {
+            os_log("MergeApp pair ended: application quit")
+            return false
+        }
+        do {
+            if let reason = try update(dragging: dragging) {
+                return waitForDesktop(reason)
+            }
+        } catch {
+            if waitForDesktop(.operationFailed) { return true }
+            throw error
+        }
+        unavailableSince = nil
+        return true
+    }
+
+    private enum Interruption: String {
+        case closed, unreadableFrame, operationFailed
+    }
+
+    // A failed AX query can arrive before macOS announces the screen lock.
+    private func waitForDesktop(_ reason: Interruption) -> Bool {
+        drag = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let since = unavailableSince ?? now
+        unavailableSince = since
+        let timeout: TimeInterval = reason == .closed ? 1.5 : 5
+        if now - since < timeout { return true }
+        os_log("MergeApp pair ended: %{public}@", reason.rawValue)
+        return false
+    }
+
+    private func update(dragging: Bool) throws -> Interruption? {
+        if splitView.managing || drag == nil {
+            if splitView.managing && windows.contains(where: \.closed) { return .closed }
+            if splitView.handles(windows, on: display, dragging: dragging) {
+                drag = nil
+                resuming = true
+                return nil
+            }
+            if needsDesktopLayout {
+                // A direct Split View start skipped the initial desktop arrangement.
+                try finishMove(layout, on: screenFor(measured()[0]))
+                needsDesktopLayout = false
+                resuming = false
+                let front = windows.firstIndex { $0.app.processIdentifier == focusedPID() } ?? 0
+                bringForward(layout.overlap > 0 ? layout.priority ?? front : front)
+                return nil
+            }
+        }
         if dragging, drag != nil {
             try edit(measured(), dragging: true)
-            return true
+            return nil
         }
         let front = focusedPID()
         let activated = front != active ? windows.firstIndex { $0.app.processIdentifier == front } : nil
@@ -243,24 +320,26 @@ final class Pair {
             for window in windows { try window.setMinimized(false) }
             minimized = false
         }
-        if minimized { return !windows.contains(where: \.closed) }
-        if windows.contains(where: \.fullScreen) { return false }
+        if minimized { return windows.contains(where: \.closed) ? .closed : nil }
         if let activated {
             for window in windows where window.app.isHidden { window.app.unhide() }
             bringForward(activated)
         }
         let frames = windows.compactMap(\.frame)
         if frames.count != 2 {
-            if windows.contains(where: \.closed) { return false }
-            if unavailableSince == nil { unavailableSince = Date() }
-            return Date().timeIntervalSince(unavailableSince!) < 5
+            return windows.contains(where: \.closed) ? .closed : .unreadableFrame
         }
-        unavailableSince = nil
+        if resuming {
+            if frames != last { try finishMove(layout, on: screenFor(frames[0])) }
+            resuming = false
+            return nil
+        }
         try edit(frames, dragging: dragging)
-        return true
+        return nil
     }
 
     func restore() -> [String] {
+        splitView.stop(windows)
         var errors = [String]()
         for window in windows {
             do { try window.restore() } catch { errors.append(englishMessage(for: error)) }

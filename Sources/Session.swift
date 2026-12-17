@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import os
 
 // The kernel releases the lock even if the worker is killed. Never signal a saved PID.
 final class Session {
@@ -107,6 +108,7 @@ final class Session {
 
     func run(_ selection: Selection) throws {
         guard try acquire() else {
+            guard !selection.fullScreen else { throw Problem("Start a new pair with -f after running mergeapp -break.") }
             guard selection.axis == .stacked else { throw Problem("A pair is already active. Run mergeapp -break first.") }
             print(try send(.stack(resolvePIDs(selection), selection.requestedFraction)))
             return
@@ -124,24 +126,32 @@ final class Session {
         let signals = [SIGINT, SIGTERM, SIGHUP].map { number -> DispatchSourceSignal in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { stopping = true }
+            source.setEventHandler {
+                os_log("MergeApp pair ended: signal %d", number)
+                stopping = true
+            }
             source.resume()
             return source
         }
         defer { signals.forEach { $0.cancel() } }
         var errors = [String]()
         var summary = ""
+        var replied = false
         func publish() throws {
             let current = pair.summary
-            guard current != summary else { return }
-            try "\(token)\n\(current)".write(to: state, atomically: true, encoding: .utf8)
-            summary = current
+            if current != summary {
+                try "\(token)\n\(current)".write(to: state, atomically: true, encoding: .utf8)
+                summary = current
+            }
+            if !replied && !pair.awaitingSplitResult {
+                FileHandle.standardOutput.write(Data((summary + "\n").utf8))
+                FileHandle.standardOutput.closeFile()
+                replied = true
+            }
         }
         do {
-            try pair.start()
+            try pair.start(fullScreen: selection.fullScreen)
             try publish()
-            FileHandle.standardOutput.write(Data((summary + "\n").utf8))
-            FileHandle.standardOutput.closeFile()
             var next = Date()
             var wasDragging = false
             while !stopping {
@@ -149,13 +159,16 @@ final class Session {
                 let released = wasDragging && !dragging
                 wasDragging = dragging
                 if Date() >= next || dragging || released {
-                    if FileManager.default.fileExists(atPath: request.path) { break }
+                    if FileManager.default.fileExists(atPath: request.path) {
+                        os_log("MergeApp pair ended: explicit break")
+                        break
+                    }
                     if try !autoreleasepool(invoking: { try pair.tick(dragging: dragging) }) { break }
                     try publish()
                     if !dragging {
                         autoreleasepool { processCommands(in: commands, pair: pair, publish: publish) }
                     }
-                    next = Date().addingTimeInterval(0.25)
+                    next = Date().addingTimeInterval(pair.pollInterval)
                 }
                 let deadline = Date().addingTimeInterval(dragging ? 1.0 / 120 : 1.0 / 60)
                 autoreleasepool {
@@ -171,6 +184,7 @@ final class Session {
             try FileManager.default.removeItem(at: request)
         }
         if !errors.isEmpty { throw Problem(errors.joined(separator: "\n")) }
+        if !replied { throw Problem("The pair ended before Split View could be confirmed.") }
     }
 }
 

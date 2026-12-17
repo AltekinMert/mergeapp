@@ -27,9 +27,77 @@ func require(_ value: Bool, _ message: String) throws {
 @main
 struct Integration {
     static func main() {
+        guard ProcessInfo.processInfo.environment["MERGEAPP_UI_TESTS"] == "1" else {
+            print("UI tests move windows and control the mouse. Set MERGEAPP_UI_TESTS=1 to opt in.")
+            exit(1)
+        }
         setbuf(stdout, nil)
         do { try verify() }
         catch { print("FAIL", englishMessage(for: error)); exit(1) }
+    }
+
+    static func verifyScreenSaver(_ left: Window, _ right: Window) throws {
+        func notify(_ event: String) {
+            let name = Notification.Name("local.mergeapp-test." + event)
+            DistributedNotificationCenter.default().postNotificationName(name, object: nil, userInfo: nil,
+                                                                        deliverImmediately: true)
+            settleWindows()
+        }
+        let status = try run(["-status"])
+        let original = [left.frame, right.frame]
+        notify("screensaver.didstart")
+        try require(try run(["-status"]).contains("Paused"), "Screen saver pauses the pair before lock")
+        notify("screenIsLocked")
+        notify("screensaver.didstop")
+        do {
+            // Only suspend the dedicated fixture process, never the user's apps.
+            let pid = right.app.processIdentifier
+            guard kill(pid, SIGSTOP) == 0 else { throw Problem("Could not suspend test fixture") }
+            defer { kill(pid, SIGCONT) }
+            settleWindows(6)
+            try require(try run(["-status"]).contains("Paused"), "Remain paused until unlocked")
+        }
+        guard var frame = left.frame else { throw Problem("Missing test frame") }
+        frame.size.height -= 40
+        try left.place(frame)
+        settleWindows()
+        try require(left.frame == frame && right.frame == original[1], "No window edits while locked")
+        notify("screenIsUnlocked")
+        settleWindows(1.1)
+        try require(try run(["-status"]) == status, "Resume with the same pair and ratio")
+        try require([left.frame, right.frame] == original, "Restore pre-lock layout")
+        _ = try run(["--horizontal"])
+        try require(left.frame?.maxX == right.frame?.minX, "Live layout changes after unlock")
+    }
+
+    static func verifySplitView(_ windows: [Window], unsupported: Bool) throws {
+        func waitUntil(_ condition: () -> Bool) -> Bool {
+            for _ in 0..<100 {
+                settleWindows(0.12)
+                if condition() { return true }
+            }
+            return false
+        }
+        if !unsupported {
+            guard waitUntil({ windows.allSatisfy(\.fullScreen) }) else {
+                throw Problem("Split View failed. " + (try run(["-status"])))
+            }
+            settleWindows(1.4)
+            let status = try run(["-status"])
+            guard let a = windows[0].frame, let b = windows[1].frame else { throw Problem("Missing tiles") }
+            try require(status.contains("Native Split View") && a.maxX <= b.minX && a.minY == b.minY,
+                        "Both fixtures share the native split in the requested order")
+            try windows[1].exitFullScreen()
+        }
+        try require(waitUntil {
+            guard windows.allSatisfy({ !$0.fullScreen }), let a = windows[0].frame, let b = windows[1].frame
+            else { return false }
+            return a.maxY == b.minY && a.minX == b.minX
+        }, "Arrange desktop windows after exiting or failing to tile")
+        settleWindows(0.5)
+        let status = try run(["-status"])
+        try require(status.contains("40:60 (top/bottom)"), "Keep the requested desktop direction and ratio")
+        if unsupported { try require(status.contains("unavailable"), "Unsupported pair falls back") }
     }
 
     static func verify() throws {
@@ -40,7 +108,12 @@ struct Integration {
             if paired { _ = try? run(["-break"]) }
             for p in processes where p.isRunning { p.terminate() }
         }
-        for role in ["left", "right", "cover", "large"] {
+        let saverTest = CommandLine.arguments.contains("--screen-saver")
+        let splitTest = CommandLine.arguments.contains("--split-view")
+        let unsupported = CommandLine.arguments.contains("--unsupported")
+        let roles = splitTest ? (unsupported ? ["blocked", "blocked"] : ["left", "second"]) :
+            (saverTest ? ["left", "right"] : ["left", "right", "cover", "large"])
+        for role in roles {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: ".build/window")
             p.arguments = [role]
@@ -48,10 +121,42 @@ struct Integration {
             processes.append(p)
         }
         settleWindows(1)
+        if splitTest {
+            for _ in 0..<16 {
+                if processes.allSatisfy({ (try? Window(pid: $0.processIdentifier)) != nil }) { break }
+                settleWindows(0.15)
+            }
+        }
         let names = processes.prefix(2).map { "#\($0.processIdentifier)" }
         _ = try run(["-check"] + names)
         let left = try Window(pid: processes[0].processIdentifier)
         let right = try Window(pid: processes[1].processIdentifier)
+        if saverTest || splitTest {
+            let args = ["--horizontal"] + names + ["--40:60"]
+            let initial = try run(splitTest ? args + ["-f"] : args)
+            paired = true
+            if splitTest {
+                try require(initial.contains(unsupported ? "unavailable" : "Native Split View"),
+                            "Report the result of -f in the original terminal")
+                try verifySplitView([left, right], unsupported: unsupported)
+                if !unsupported {
+                    _ = try run(["-break"])
+                    paired = false
+                    _ = try run(names + ["-f"])
+                    paired = true
+                    for _ in 0..<50 {
+                        if left.fullScreen && right.fullScreen { break }
+                        settleWindows(0.2)
+                    }
+                    settleWindows(1)
+                    try require(try run(["-status"]).contains("Native Split View"), "Direct -f before break")
+                }
+            } else { try verifyScreenSaver(left, right) }
+            _ = try run(["-break"])
+            paired = false
+            try require(left.frame == left.original && right.frame == right.original, "Break restores pre-pair frames")
+            return
+        }
         let cover = try Window(pid: processes[2].processIdentifier)
         let screen = try screenFor(left.original)
         let large = try Window(pid: processes[3].processIdentifier)

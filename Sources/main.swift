@@ -3,6 +3,7 @@ import ApplicationServices
 
 let help = """
 mergeapp <app1> <app2> [--40:60]   Pair windows on the first app's display
+mergeapp <app1> <app2> -f          Start in native Split View (--fullscreen)
 mergeapp --horizontal              Toggle the active pair between side by side and top/bottom
 mergeapp --horizontal <app1> <app2>  Start or update a pair with the first app on top
 mergeapp --version                 Show the installed version
@@ -12,6 +13,7 @@ mergeapp -status                   Show the active pair
 mergeapp -break                    Unpair and restore the previous layout
 
 Windows open side by side by default. Use --horizontal for a top/bottom split.
+With -f, macOS controls the split. Ratios and --horizontal apply on the desktop.
 Drag an inner edge past the other window's minimum size to overlap the windows.
 In zsh, press Tab to complete a running app name. If several apps match,
 press Tab again to cycle through them. Press Space to accept a match.
@@ -51,7 +53,7 @@ let worker = args.first == "--worker"
 do {
     switch args.first {
     case nil, "-h", "-help", "--help": print(help)
-    case "--version": print("MergeApp 2.2")
+    case "--version": print("MergeApp 2.3.2")
     case "--horizontal" where args.count == 1:
         print(try Session().toggle())
     case "--names": running().forEach { print($0.name) }

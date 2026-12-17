@@ -8,10 +8,11 @@ fi
 
 _mergeapp() {
   local -a apps flags
-  local -i count=0 stacked=0 check=0 ratio=0 i
+  local -i count=0 stacked=0 check=0 ratio=0 fullscreen=0 i
   for (( i=2; i<CURRENT; i++ )); do
     case $words[i] in
       --horizontal) stacked=1 ;;
+      -f|--fullscreen) fullscreen=1 ;;
       -check|--check) check=1 ;;
       --*:* ) ratio=1 ;;
       *) (( ++count )) ;;
@@ -24,6 +25,9 @@ _mergeapp() {
     fi
     if (( ! stacked )); then
       compadd -- --horizontal
+    fi
+    if (( ! check && ! fullscreen )); then
+      compadd -- -f --fullscreen
     fi
   fi
   if (( count < 2 )); then

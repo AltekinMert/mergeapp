@@ -43,6 +43,7 @@ The first `--horizontal` stacks the pair. The second returns it to side by side.
 | Command | Result |
 | --- | --- |
 | `mergeapp -saf -notes --60:40` | Start a side-by-side pair with a 60/40 split. |
+| `mergeapp Safari Notes -f` | Start a new pair in native macOS Split View. |
 | `mergeapp --horizontal` | Toggle the active pair. Requires an existing pair. |
 | `mergeapp --horizontal Safari Notes` | Put Safari above Notes. Start a pair if none is active. Repeating this command keeps Safari on top. |
 | `mergeapp Notes Safari --horizontal --40:60` | Put Notes on top and request 40% of the height. |
@@ -66,6 +67,14 @@ MergeApp uses native window controls. Drag either title bar to move the pair. Cl
 
 You do not need to resize or move the windows first. MergeApp picks the display containing the largest part of the first window. It starts with a 50/50 side-by-side split and uses the sizes the apps actually accept. Windows may have different heights or leave a small gap.
 
+### Native Split View (experimental)
+
+Start a new pair with `mergeapp Safari Notes -f` or `mergeapp --fullscreen Safari Notes`. MergeApp invokes the macOS Full Screen Tile command directly. The system window picker may appear briefly. Leave the mouse idle while MergeApp verifies and clicks the other window's preview. If tiling is unavailable or the preview cannot be verified, MergeApp tries to arrange the pair on the desktop.
+
+The command waits for the result. If it reports `Split View unconfirmed`, MergeApp leaves full screen unchanged and keeps checking. Use `mergeapp -status` to see the latest state. macOS controls the side-by-side layout and divider. Exit full screen on either side to switch to desktop pairing. Any requested ratio and `--horizontal` apply on the desktop, including fallback. Run `mergeapp -break` to restore the original windows.
+
+The green button and full-screen shortcuts keep their normal behavior in desktop pairs. MergeApp pauses layout changes until you leave full screen.
+
 ### Smart Overlap
 
 By default, MergeApp adjusts the split to fit both windows. If they need 1,760 points on a 1,728-point display, the shared strip is 32 points wide.
@@ -82,7 +91,7 @@ Run `mergeapp -break` to end the pair and restore the previous layout. Closing a
 
 ## Limits
 
-MergeApp supports one pair at a time. If an app has several windows, activate the desired window before pairing. Keep both windows in the same Space and out of full screen. Custom windows, fixed sizes, and Stage Manager may affect behavior. Each app retains its Dock icon and title bar.
+MergeApp supports one pair at a time. If an app has several windows, activate the desired window before pairing. Start with both windows in the same Space and out of full screen. Custom windows, fixed sizes, and Stage Manager may affect behavior. Each app retains its Dock icon and title bar.
 
 ## Update or uninstall
 
@@ -93,7 +102,12 @@ A running pair keeps using the version that started it. New features take effect
 
 ## Development
 
-With Xcode Command Line Tools installed, run `make` to build. Run `make test` to check argument parsing, layout calculations, and Tab completion in an interactive zsh session. Run `make integration` in a macOS desktop session with Accessibility permission. The tests use a separate session lock, open temporary windows, switch focus, and simulate clicks and drags. Leave the mouse idle until the tests finish.
+With Xcode Command Line Tools installed, run `make` to build. Run `make test` for background checks of argument parsing, layout calculations, simulated Split View transitions and Tab completion in a private zsh session. These checks do not move windows or control the pointer.
+
+**Interactive tests take over the desktop.** Use a dedicated macOS session with Accessibility permission and leave the mouse idle. The tests use a separate pair lock but share the session's display and pointer. Opt in for one command at a time.
+
+- `MERGEAPP_UI_TESTS=1 make integration` opens temporary windows, switches focus and simulates clicks and drags.
+- `MERGEAPP_UI_TESTS=1 make split-integration` switches Spaces and clicks a test preview to check native Split View and fallback.
 
 ## License
 

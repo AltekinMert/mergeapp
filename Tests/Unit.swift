@@ -10,6 +10,13 @@ struct Test {
         let trailing = try Selection(["A", "B", "--60:40", "--horizontal"])
         assert(a.axis == .sideBySide && stacked.axis == .stacked && stacked.fraction == 0.4)
         assert(trailing.axis == .stacked && trailing.fraction == 0.6)
+        let direct = try Selection(["-cha", "-freem", "-f"])
+        assert(!a.fullScreen && direct.fullScreen && direct.left == "cha" && direct.right == "freem")
+        let fallback = try Selection(["--fullscreen", "--horizontal", "A", "B", "--40:60"])
+        assert(fallback.fullScreen && fallback.axis == .stacked && fallback.fraction == 0.4)
+        assert((try? Selection(["-f", "A", "B", "--fullscreen"])) == nil)
+        assert((try? Selection(["A", "-f"])) == nil)
+        verifySplitTransitions()
         for bad in [["--horizontal", "A", "B", "--horizontal"], ["A"], ["-", "B"], ["A", "B", "--0:100"], ["A", "B", "--50:40"], ["A", "B", "--50:50:"]] {
             assert((try? Selection(bad)) == nil)
         }
@@ -20,6 +27,18 @@ struct Test {
         assert((try? AppChoice.find("app p", in: apps)) == 20)
         let screen = CGRect(x: -1728, y: -200, width: 1728, height: 1000)
         let initial = Layout(screen, fraction: 0.5)
+        let partner = initial.frames[1]
+        let thumbnail = CGRect(x: -420, y: 685, width: 220, height: 110)
+        let preview = SplitPreview(frame: partner, records: [(5, partner), (7, screen)])!
+        assert(SplitPreview(frame: partner, records: [(5, partner), (7, partner)]) == nil)
+        assert(preview.thumbnail(in: [(5, thumbnail)], beside: initial.frames[0], on: screen, first: 0) == thumbnail)
+        assert(preview.thumbnail(in: [(7, thumbnail)], beside: initial.frames[0], on: screen, first: 0) == nil)
+        assert(preview.thumbnail(in: [(5, partner)], beside: initial.frames[0], on: screen, first: 0) == nil)
+        assert(preview.thumbnail(in: [(5, thumbnail)], beside: initial.frames[1], on: screen, first: 1) == nil)
+        let leftPreview = thumbnail.offsetBy(dx: -900, dy: 0)
+        assert(preview.thumbnail(in: [(5, leftPreview)], beside: partner, on: screen, first: 1) == leftPreview)
+        assert(preview.thumbnail(in: [(5, thumbnail.offsetBy(dx: 0, dy: 30))],
+                                 beside: initial.frames[0], on: screen, first: 0) == nil)
         let limits = [CGSize(width: 500, height: 500), CGSize(width: 960, height: 600)]
         let fitted = initial.fitted(to: screen, minimum: limits)
         assert(fitted.split == 768 && fitted.frames[1].width == 960)

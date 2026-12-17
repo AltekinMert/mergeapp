@@ -29,14 +29,14 @@ func frameOf(_ window: AXUIElement) -> CGRect? {
     return CGRect(origin: point, size: size)
 }
 
-func screenFor(_ rect: CGRect) throws -> CGRect {
+func screenFor(_ rect: CGRect, includingSystemAreas: Bool = false) throws -> CGRect {
     // A bare CLI can get the entire secondary display, including the menu bar.
     if NSApp == nil { NSApplication.shared.setActivationPolicy(.prohibited) }
     let screens = NSScreen.screens
     guard let primary = screens.first else { throw Problem("No display found.") }
     // AX uses a top-left origin on the primary display, AppKit a bottom-left origin.
     let visible = screens.map { screen -> CGRect in
-        var frame = screen.visibleFrame
+        var frame = includingSystemAreas ? screen.frame : screen.visibleFrame
         frame.origin.y = primary.frame.maxY - frame.maxY
         return frame
     }
@@ -85,7 +85,17 @@ final class Window {
     }
 
     var minimized: Bool { attribute(element, kAXMinimizedAttribute) as? Bool == true }
-    var fullScreen: Bool { attribute(element, "AXFullScreen") as? Bool == true }
+    var fullScreenState: Bool? {
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &value)
+        if result == .attributeUnsupported { return false }
+        return result == .success ? value as? Bool : nil
+    }
+    var fullScreen: Bool { fullScreenState == true }
+
+    func exitFullScreen() throws {
+        if fullScreen { try set("AXFullScreen", kCFBooleanFalse) }
+    }
     var frame: CGRect? { frameOf(element) }
 
     var closed: Bool {
